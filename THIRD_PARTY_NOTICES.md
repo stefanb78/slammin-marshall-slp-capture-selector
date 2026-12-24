@@ -1,11 +1,24 @@
 # Third-party notices
 
-No third-party source code is vendored in this initial scaffold.
+This project does not vendor third-party source code in the repository.
 
-Planned dependencies (not yet integrated in this commit):
+## JUCE
 
-- **JUCE** — framework for VST3 hosting/plugin development. JUCE is offered under AGPLv3 or a commercial licence; verify the exact version's licence and comply with its terms before distributing binaries. https://github.com/juce-framework/JUCE
-- **NeuralAmpModelerCore** — official NAM DSP inference library, MIT-licensed. Preserve its copyright and licence notice when integrating. https://github.com/sdatkinson/NeuralAmpModelerCore
-- Transitive dependencies (including Eigen and any JUCE dependencies) must be inventoried with their own licences when pinned.
+JUCE is fetched at build time (8.0.12) and is available under AGPLv3 or a commercial licence. This project uses the AGPLv3 option. Review the exact version's licence and retain its notices when distributing builds:
+https://github.com/juce-framework/JUCE
 
-The capture archive supplied by the user is intentionally not copied into this public repository.
+## NeuralAmpModelerCore
+
+The official NAM inference engine is fetched at build time (v0.6.2). It is MIT-licensed; preserve the upstream copyright and licence notice:
+https://github.com/sdatkinson/NeuralAmpModelerCore
+
+## AudioDSPTools / iPlug2-origin resampler code
+
+The sample-rate adapter includes the official AudioDSPTools `ResamplingContainer` header. That header states that its implementation originated in iPlug2 and carries the iPlug2 permissive licence conditions: preserve its notice, do not misrepresent origin, and mark altered versions:
+https://github.com/sdatkinson/AudioDSPTools
+
+## Transitive dependencies
+
+NeuralAmpModelerCore pins Eigen as a Git submodule and includes nlohmann/json headers. Their licence files are present in their respective upstream repositories. The build fetches these dependencies rather than copying their code into this repository.
+
+The supplied NAM capture archive is not part of this repository. Its creator and distributor retain all rights and terms applying to those files.

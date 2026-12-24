@@ -26,6 +26,14 @@ bool SlamminMarshallAudioProcessor::RetiredModelQueue::hasSpace() const noexcept
     return next != readIndex.load(std::memory_order_acquire);
 }
 
+bool SlamminMarshallAudioProcessor::RetiredModelQueue::hasSpaceFor(size_t count) const noexcept
+{
+    const auto write = writeIndex.load(std::memory_order_relaxed);
+    const auto read = readIndex.load(std::memory_order_acquire);
+    const auto used = (write + capacity - read) % capacity;
+    return count <= (capacity - 1 - used);
+}
+
 bool SlamminMarshallAudioProcessor::RetiredModelQueue::tryPush(nam::DSP* model) noexcept
 {
     const auto write = writeIndex.load(std::memory_order_relaxed);
@@ -81,19 +89,24 @@ SlamminMarshallAudioProcessor::~SlamminMarshallAudioProcessor()
 
 void SlamminMarshallAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    preparedBlockSize = std::max(1, samplesPerBlock);
+    const int requestedSize = std::max(1, samplesPerBlock);
+    const double previousRate = requestedSampleRate.exchange(sampleRate, std::memory_order_acq_rel);
+    const int previousBlock = requestedBlockSize.exchange(requestedSize, std::memory_order_acq_rel);
+    const bool formatChanged = std::abs(previousRate - sampleRate) > 0.5 || previousBlock != requestedSize;
+
+    preparedBlockSize = requestedSize;
     monoInput.assign(static_cast<size_t>(preparedBlockSize), 0.0f);
     newModelOutput.assign(static_cast<size_t>(preparedBlockSize), 0.0f);
     oldModelOutput.assign(static_cast<size_t>(preparedBlockSize), 0.0f);
 
-    requestedSampleRate.store(sampleRate, std::memory_order_release);
-    requestedBlockSize.store(preparedBlockSize, std::memory_order_release);
-    if (activeModel != nullptr)
+    if (formatChanged)
     {
-        // A new engine instance will be prepared off the audio thread at the
-        // requested host rate. Until it is ready, pass audio through.
-        // The current instance remains alive for a click-free transition.
+        delete pendingModel.exchange(nullptr, std::memory_order_acq_rel);
+        processingReady.store(false, std::memory_order_release);
+        forceImmediateSwap.store(activeModel != nullptr, std::memory_order_release);
     }
+    else if (activeModel != nullptr)
+        processingReady.store(true, std::memory_order_release);
 
     std::filesystem::path currentFile;
     {
@@ -106,7 +119,6 @@ void SlamminMarshallAudioProcessor::prepareToPlay(double sampleRate, int samples
         requestModelLoad(currentFile);
     }
 }
-
 void SlamminMarshallAudioProcessor::releaseResources()
 {
 }
@@ -121,11 +133,15 @@ bool SlamminMarshallAudioProcessor::isBusesLayoutSupported(const BusesLayout& la
 
 void SlamminMarshallAudioProcessor::applyPendingModel() noexcept
 {
-    if (transitionOldModel != nullptr)
+    auto* candidate = pendingModel.load(std::memory_order_acquire);
+    if (candidate == nullptr)
         return;
 
-    auto* candidate = pendingModel.load(std::memory_order_acquire);
-    if (candidate == nullptr || (activeModel != nullptr && !retiredModels.hasSpace()))
+    const bool immediateSwap = forceImmediateSwap.load(std::memory_order_acquire);
+    const size_t retiredSlotsNeeded = immediateSwap
+        ? static_cast<size_t>(activeModel != nullptr) + static_cast<size_t>(transitionOldModel != nullptr)
+        : static_cast<size_t>(activeModel != nullptr);
+    if (!retiredModels.hasSpaceFor(retiredSlotsNeeded))
         return;
 
     if (!pendingModel.compare_exchange_strong(candidate, nullptr,
@@ -133,19 +149,39 @@ void SlamminMarshallAudioProcessor::applyPendingModel() noexcept
                                                std::memory_order_acquire))
         return;
 
-    if (activeModel != nullptr)
+    if (immediateSwap)
+    {
+        if (transitionOldModel != nullptr)
+        {
+            retiredModels.tryPush(transitionOldModel);
+            transitionOldModel = nullptr;
+        }
+        if (activeModel != nullptr)
+        {
+            retiredModels.tryPush(activeModel);
+            activeModel = nullptr;
+        }
+        activeModel = candidate;
+        crossfadePosition = 0;
+        crossfadeLength = 0;
+        forceImmediateSwap.store(false, std::memory_order_release);
+        processingReady.store(true, std::memory_order_release);
+    }
+    else if (activeModel != nullptr)
     {
         transitionOldModel = activeModel;
         activeModel = candidate;
         crossfadePosition = 0;
         const auto sr = requestedSampleRate.load(std::memory_order_acquire);
         crossfadeLength = std::max(1, static_cast<int>(std::round(sr * 0.035)));
+        processingReady.store(true, std::memory_order_release);
     }
     else
     {
         activeModel = candidate;
         crossfadePosition = 0;
         crossfadeLength = 0;
+        processingReady.store(true, std::memory_order_release);
     }
 
     if (auto* adapter = dynamic_cast<ResamplingNAM*>(candidate))
@@ -156,13 +192,35 @@ void SlamminMarshallAudioProcessor::applyPendingModel() noexcept
 void SlamminMarshallAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
-    juce::ignoreUnused(midi);
+
+    for (const auto metadata : midi)
+    {
+        const auto message = metadata.getMessage();
+        if (message.isProgramChange())
+            pendingMidiProgram.store(message.getProgramChangeNumber(), std::memory_order_release);
+    }
+    if (pendingMidiProgram.load(std::memory_order_acquire) >= 0)
+        triggerAsyncUpdate();
 
     applyPendingModel();
 
     const int inputChannels = getTotalNumInputChannels();
     const int outputChannels = getTotalNumOutputChannels();
     const int totalSamples = buffer.getNumSamples();
+
+    if (!processingReady.load(std::memory_order_acquire))
+    {
+        for (int channel = 0; channel < outputChannels; ++channel)
+        {
+            if (channel < inputChannels)
+                buffer.copyFrom(channel, 0, buffer, channel, 0, totalSamples);
+            else if (inputChannels == 1)
+                buffer.copyFrom(channel, 0, buffer, 0, 0, totalSamples);
+            else
+                buffer.clear(channel, 0, totalSamples);
+        }
+        return;
+    }
 
     for (int start = 0; start < totalSamples; start += preparedBlockSize)
     {
@@ -278,6 +336,25 @@ int SlamminMarshallAudioProcessor::getSelectedDepth() const
     return static_cast<int>(std::lround(parameters.getRawParameterValue("depth")->load()));
 }
 
+void SlamminMarshallAudioProcessor::setCurrentProgram(int index)
+{
+    if (index < 0 || index >= static_cast<int>(captures.size()))
+        return;
+    const auto& capture = captures[static_cast<size_t>(index)];
+    currentProgram.store(index, std::memory_order_release);
+    setCaptureSelection(slammin::CaptureCatalog::uiMasterVolume(capture.id),
+                        capture.id.presence, capture.id.depth);
+}
+
+const juce::String SlamminMarshallAudioProcessor::getProgramName(int index)
+{
+    if (index < 0 || index >= static_cast<int>(captures.size()))
+        return "Unavailable";
+    const auto& id = captures[static_cast<size_t>(index)].id;
+    return "MV" + juce::String(slammin::CaptureCatalog::uiMasterVolume(id))
+        + "  P" + juce::String(id.presence) + "  D" + juce::String(id.depth);
+}
+
 bool SlamminMarshallAudioProcessor::isCaptureAvailable(int masterVolumeUi, int presence, int depth) const
 {
     if (!slammin::CaptureCatalog::isValidCombination(masterVolumeUi, presence, depth))
@@ -338,7 +415,10 @@ void SlamminMarshallAudioProcessor::setCaptureSelection(int masterVolumeUi, int 
     });
 
     if (it != captures.end())
+    {
+        currentProgram.store(static_cast<int>(std::distance(captures.begin(), it)), std::memory_order_release);
         requestModelLoad(it->file);
+    }
 }
 
 void SlamminMarshallAudioProcessor::requestModelLoad(const std::filesystem::path& file)
@@ -410,10 +490,11 @@ void SlamminMarshallAudioProcessor::loaderLoop()
                     continue; // A newer UI selection superseded this load.
             }
 
-            auto* displaced = pendingModel.exchange(prepared.release(), std::memory_order_acq_rel);
+            const int latency = prepared->GetLatency();
+            auto* candidate = prepared.release();
+            auto* displaced = pendingModel.exchange(candidate, std::memory_order_acq_rel);
             delete displaced;
 
-            const int latency = dynamic_cast<ResamplingNAM*>(pendingModel.load(std::memory_order_acquire))->GetLatency();
             pendingLatency.store(latency, std::memory_order_release);
             triggerAsyncUpdate();
 
@@ -434,6 +515,9 @@ void SlamminMarshallAudioProcessor::loaderLoop()
 
 void SlamminMarshallAudioProcessor::handleAsyncUpdate()
 {
+    const int program = pendingMidiProgram.exchange(-1, std::memory_order_acq_rel);
+    if (program >= 0)
+        setCurrentProgram(program);
     setLatencySamples(pendingLatency.exchange(0, std::memory_order_acq_rel));
 }
 

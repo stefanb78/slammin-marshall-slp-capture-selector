@@ -16,6 +16,11 @@ if(SLAMMIN_BUILD_TESTS)
     )
     target_include_directories(CaptureCatalogTests PRIVATE Source)
     target_compile_features(CaptureCatalogTests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(CaptureCatalogTests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(CaptureCatalogTests PRIVATE -UNDEBUG)
+    endif()
     add_test(NAME CaptureCatalogTests COMMAND CaptureCatalogTests)
 endif()
 
@@ -84,7 +89,7 @@ juce_add_plugin(SlamminMarshallSLPCaptureSelector
     PLUGIN_MANUFACTURER_CODE Slmn
     PLUGIN_CODE Sls1
     FORMATS VST3
-    PRODUCT_NAME "SLAMMIN' MARSHALL SLP – CAPTURE SELECTOR"
+    PRODUCT_NAME "SLAMMIN MARSHALL SLP Capture Selector"
     DESCRIPTION "NAM capture selector for the SLAMMIN' MARSHALL SLP power amp"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT TRUE

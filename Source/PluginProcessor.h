@@ -31,10 +31,10 @@ public:
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    int getNumPrograms() override { return 46; }
+    int getCurrentProgram() override { return currentProgram.load(std::memory_order_acquire); }
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
 
     void getStateInformation(juce::MemoryBlock& destinationData) override;
@@ -61,6 +61,7 @@ private:
     public:
         static constexpr size_t capacity = 64;
         bool hasSpace() const noexcept;
+        bool hasSpaceFor(size_t count) const noexcept;
         bool tryPush(nam::DSP* model) noexcept;
         bool tryPop(nam::DSP*& model) noexcept;
     private:
@@ -102,6 +103,10 @@ private:
     std::atomic<double> requestedSampleRate { 48000.0 };
     std::atomic<int> requestedBlockSize { 512 };
     std::atomic<int> pendingLatency { 0 };
+    std::atomic<int> pendingMidiProgram { -1 };
+    std::atomic<int> currentProgram { 0 };
+    std::atomic<bool> processingReady { false };
+    std::atomic<bool> forceImmediateSwap { false };
     int preparedBlockSize = 512;
     std::vector<float> monoInput;
     std::vector<float> newModelOutput;

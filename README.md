@@ -2,7 +2,7 @@
 
 A Windows x64 VST3 capture selector for the supplied SLAMMIN' MARSHALL SLP power-amp NAM captures.
 
-> **Development status:** repository bootstrap / engineering scaffold. This first commit does not contain a working NAM inference implementation or a releasable VST3 binary. Do not use it as a plugin yet. The next engineering milestone is integrating and validating the official NeuralAmpModelerCore engine against the supplied 46 models.
+> **Development status:** implementation is in progress. The source contains official NeuralAmpModelerCore integration, sample-rate adaptation, capture scanning, and staged model switching, but the Windows build and actual capture load/render path are not yet fully validated. There is no release-ready VST3 binary yet.
 
 ## Capture inventory
 
@@ -20,21 +20,26 @@ The UI-facing Master Volume values are **5** and **10**; the latter maps to the 
 | 8 | 0, 3, 5, 8, 9 |
 | 9 | 0, 3, 5, 8, 9 |
 
-This grid exists for each Master Volume setting, giving 23 captures per setting and 46 total. Missing combinations must be disabled, never substituted.
+This grid exists for each Master Volume setting, giving 23 captures per setting and 46 total. Missing combinations are disabled, never substituted.
 
-## Planned architecture
+## Engine and build
 
-- VST3 plug-in and UI: JUCE, CMake, C++20.
-- NAM inference: official [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore), not a hand-written approximation.
-- Engine version: pin a tested Core release/commit in the dependency configuration before release.
-- Build: Windows 2022 GitHub Actions workflow, x64.
-- State: selected folder, current capture identity, parameter values, favourites, MIDI program map and REAPER project state.
-- Audio processing: perform model I/O and any model preparation off the audio thread; publish ready instances safely; no file I/O, allocation, locks or model construction on the audio thread. Implement click-safe transition/crossfade only after the Core lifecycle and processing APIs are verified.
+- Plug-in framework: JUCE 8, VST3, CMake, C++20.
+- NAM inference: official [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore), pinned to v0.6.2 in CMake.
+- Sample-rate conversion: AudioDSPTools Lanczos resampling container, based on the resampling wrapper pattern in the official NAM plug-in.
+- CI: Windows 2022 GitHub Actions x64 build.
+- Local build: see [BUILDING.md](BUILDING.md) and run `./build.ps1` from a Visual Studio 2022 Developer PowerShell.
 
-## Build status
+Passing CI does not replace loading the captures, rendering test audio, checking audio-thread safety, or testing in REAPER.
 
-The CI workflow in this repository is intended to bootstrap the Windows toolchain and compile the VST3 after the implementation and pinned dependencies are added. A green workflow for this scaffold alone would not demonstrate NAM audio processing correctness.
+## Project documents
+
+- [Windows installation](INSTALL_WINDOWS.md)
+- [User guide](USER_GUIDE.md)
+- [Build instructions](BUILDING.md)
+- [Development status](docs/DEVELOPMENT_STATUS.md)
+- [Capture manifest](captures/manifest.json)
 
 ## License
 
-The project intends to use the **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)**. See [LICENSE](LICENSE). Third-party libraries retain their own licences; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The supplied NAM capture files are not included and remain subject to their owner's terms.
+Project code is intended to be licensed under **GNU AGPLv3 or later**. Third-party libraries retain their own licences; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The supplied NAM capture files are not included and remain subject to their owner's terms.

@@ -2,27 +2,33 @@
 
 Last updated: 2026-12-24
 
-## Confirmed from the supplied archive
+## Confirmed capture archive inventory
 
-- 46 NAM files, all matching the SLAMMIN SLP power-amp filename pattern.
-- 23 captures for each Master Volume file token (MV5 and MV9).
-- User-facing Master Volume selector: 5 and 10; UI value 10 maps to file token MV9.
-- Presence values available: 0, 3, 5, 8, 9.
-- Depth grid depends on Presence; see `captures/manifest.json`.
-- NAM file version 0.7.0; architecture SlimmableContainer; sample rate 48 kHz.
-- Each container has two WaveNet submodels.
-- Inspected model channel configuration is one input and one output. The filename suffix `_S` is not interpreted as stereo.
+- 46 NAM 0.7.0 captures, 23 for file token MV5 and 23 for MV9.
+- UI Master Volume values are 5 and 10; UI value 10 maps to filename token MV9.
+- Presence values supplied: 0, 3, 5, 8, 9.
+- Depth values vary by Presence. The exact grid is in `captures/manifest.json`.
+- Every model is a 48 kHz `SlimmableContainer` with two internal WaveNet submodels.
+- The inspected model config declares one input and one output channel. The filename suffix `_S` is not interpreted as stereo.
 
-## Not yet implemented or verified
+## Implemented in source (not yet release-validated)
 
-- Official NeuralAmpModelerCore dependency is not in this repository.
-- No NAM file has yet been loaded by the Core library in this build environment.
-- No audio has been rendered through the capture models.
-- Parameter controls are present only as a UI scaffold; they are not connected to a real model loader.
-- Capture folder selection and scanning are preliminary and need platform testing.
-- State currently stores the selected folder only; capture choice/favourites/MIDI program state are not implemented.
-- No audio-thread-safe model staging or crossfade is implemented.
-- Sample-rate conversion and reported latency are not implemented.
-- Windows build and REAPER load/record/playback tests have not been run.
+- JUCE VST3 project and CMake dependency configuration.
+- Capture filename parser, exact combination filter, and unit test for the capture inventory.
+- Source integration with official NeuralAmpModelerCore v0.6.2 via `nam::get_dsp`.
+- Mono NAM processing adapter using the AudioDSPTools Lanczos resampling container.
+- Background model loading and staged audio-thread pointer handoff with transition crossfade.
+- Basic UI, folder scanning, rescan, selected filename/status, and REAPER project state for folder/parameters.
+- Preliminary MIDI Program Change mapping to sorted capture-list entries.
 
-The current processBlock deliberately clears audio. This is safer and more honest than substituting a fake amplifier response for NAM inference.
+## Not yet verified / remaining work
+
+- The official Core has not yet successfully loaded one of the supplied NAM files in this plug-in build.
+- Windows x64 CI has not yet passed. Earlier runs exposed an MSBuild target-name parsing issue and a test-file commit-order issue; these are being addressed.
+- No audio has been rendered through the supplied models from this plug-in.
+- Sample-rate change, model retirement and crossfade behaviour still require compiler, stress and real-time validation.
+- Stereo input is downmixed to mono before NAM; mono model output is duplicated to the output channels.
+- Favourites and favourite-state UX, complete MIDI mapping UX, installer packaging and final REAPER testing are not complete.
+- No release-ready VST3 binary is available.
+
+Until Windows CI and NAM load/render tests pass, this must be treated as a development build, not a usable release.

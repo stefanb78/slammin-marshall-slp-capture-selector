@@ -7,15 +7,13 @@
 #include <stdexcept>
 #include <utility>
 
-#include "NAM/dsp.h"
-#include "NAM/slimmable.h"
-#include "dsp/ResamplingContainer/ResamplingContainer.h"
-
-// The upstream AudioDSPTools resampling container uses this default argument
-// without depending directly on iPlug2's platform header.
+// AudioDSPTools expects this constant before the resampling header is included.
 #ifndef DEFAULT_BLOCK_SIZE
 #define DEFAULT_BLOCK_SIZE 2048
 #endif
+#include "NAM/dsp.h"
+#include "NAM/slimmable.h"
+#include "dsp/ResamplingContainer/ResamplingContainer.h"
 
 class ResamplingNAM final : public nam::DSP
 {
