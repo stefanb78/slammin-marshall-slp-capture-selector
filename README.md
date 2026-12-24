@@ -40,6 +40,16 @@ Passing CI does not replace loading the captures, rendering test audio, checking
 - [Development status](docs/DEVELOPMENT_STATUS.md)
 - [Capture manifest](captures/manifest.json)
 
+## Local NAM validation
+
+After building on Windows, validate the actual model files without uploading them to GitHub:
+
+```powershell
+.\build.ps1 -CaptureFolder "C:\Path\To\Extracted\NAM"
+```
+
+The smoke test loads each capture through official NeuralAmpModelerCore, resets/prewarms it, renders a short impulse block and checks the output samples. The NAM archive is not distributed in this repository.
+
 ## License
 
 Project code is intended to be licensed under **GNU AGPLv3 or later**. Third-party libraries retain their own licences; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The supplied NAM capture files are not included and remain subject to their owner's terms.
