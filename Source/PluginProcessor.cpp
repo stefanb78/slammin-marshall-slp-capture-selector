@@ -190,7 +190,6 @@ void SlamminMarshallAudioProcessor::applyPendingModel() noexcept
 
     if (auto* adapter = dynamic_cast<ResamplingNAM*>(candidate))
         pendingLatency.store(adapter->GetLatency(), std::memory_order_release);
-    triggerAsyncUpdate();
 }
 
 void SlamminMarshallAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -201,10 +200,11 @@ void SlamminMarshallAudioProcessor::processBlock(juce::AudioBuffer<float>& buffe
     {
         const auto message = metadata.getMessage();
         if (message.isProgramChange())
+        {
             pendingMidiProgram.store(message.getProgramChangeNumber(), std::memory_order_release);
+            midiUpdateDispatchPending.store(true, std::memory_order_release);
+        }
     }
-    if (pendingMidiProgram.load(std::memory_order_acquire) >= 0)
-        triggerAsyncUpdate();
 
     applyPendingModel();
 
@@ -491,6 +491,12 @@ void SlamminMarshallAudioProcessor::loaderLoop()
         }
 
         drainRetiredModels();
+
+        // Poll the MIDI dispatch flag on this non-real-time worker. The audio
+        // callback never posts a message or acquires a mutex.
+        if (midiUpdateDispatchPending.exchange(false, std::memory_order_acq_rel))
+            triggerAsyncUpdate();
+
         if (fileToLoad.empty())
             continue;
 

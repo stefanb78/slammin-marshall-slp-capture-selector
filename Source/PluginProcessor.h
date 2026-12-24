@@ -106,6 +106,7 @@ private:
     std::atomic<int> requestedBlockSize { 512 };
     std::atomic<int> pendingLatency { 0 };
     std::atomic<int> pendingMidiProgram { -1 };
+    std::atomic<bool> midiUpdateDispatchPending { false };
     std::atomic<int> currentProgram { 0 };
     std::atomic<bool> processingReady { false };
     std::atomic<bool> forceImmediateSwap { false };
