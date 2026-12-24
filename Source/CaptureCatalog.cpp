@@ -1,7 +1,9 @@
 #include "CaptureCatalog.h"
 
 #include <algorithm>
+#include <array>
 #include <regex>
+#include <system_error>
 
 namespace slammin
 {
@@ -43,20 +45,24 @@ int CaptureCatalog::uiMasterVolume(const CaptureId& id)
 std::vector<CaptureEntry> CaptureCatalog::scan(const std::filesystem::path& folder)
 {
     std::vector<CaptureEntry> result;
-    if (!std::filesystem::is_directory(folder))
+    std::error_code ec;
+    if (!std::filesystem::is_directory(folder, ec) || ec)
         return result;
 
     static const std::regex pattern(
         R"(^SLAMMIN_MARSHALL_SLP_PA_MV([59])_P([0-9])_D([0-9])_S\.nam$)",
         std::regex::ECMAScript | std::regex::icase);
 
-    for (const auto& item : std::filesystem::directory_iterator(folder))
+    std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
     {
-        if (!item.is_regular_file())
+        std::error_code itemError;
+        if (!it->is_regular_file(itemError) || itemError)
             continue;
 
         std::smatch match;
-        const auto filename = item.path().filename().string();
+        const auto filename = it->path().filename().string();
         if (!std::regex_match(filename, match, pattern))
             continue;
 
@@ -67,7 +73,7 @@ std::vector<CaptureEntry> CaptureCatalog::scan(const std::filesystem::path& fold
         };
 
         if (isValidCombination(uiMasterVolume(id), id.presence, id.depth))
-            result.push_back({ id, item.path() });
+            result.push_back({ id, it->path() });
     }
 
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b)
@@ -78,6 +84,12 @@ std::vector<CaptureEntry> CaptureCatalog::scan(const std::filesystem::path& fold
             return a.id.presence < b.id.presence;
         return a.id.depth < b.id.depth;
     });
+
+    result.erase(std::unique(result.begin(), result.end(), [](const auto& a, const auto& b)
+    {
+        return a.id == b.id;
+    }), result.end());
+
     return result;
 }
 }
