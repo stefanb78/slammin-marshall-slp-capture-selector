@@ -6,6 +6,8 @@
 #include <condition_variable>
 #include <filesystem>
 #include <mutex>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -46,6 +48,9 @@ public:
     bool hasPresence(int masterVolumeUi, int presence) const;
     bool hasDepth(int masterVolumeUi, int presence, int depth) const;
     void setCaptureSelection(int masterVolumeUi, int presence, int depth);
+    bool toggleCurrentFavourite();
+    bool isCurrentCaptureFavourite() const;
+    std::vector<std::string> getFavouriteFilenames() const;
 
     const std::vector<slammin::CaptureEntry>& getCaptures() const noexcept { return captures; }
     juce::String getFolderPath() const { return captureFolder.getFullPathName(); }
@@ -80,6 +85,8 @@ private:
     juce::File captureFolder;
     std::vector<slammin::CaptureEntry> captures;
     juce::AudioProcessorValueTreeState parameters;
+    mutable std::mutex favouritesMutex;
+    std::set<std::string> favouriteFilenames;
 
     mutable std::mutex statusMutex;
     juce::String status { "Choose the folder containing your 46 NAM captures" };

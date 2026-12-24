@@ -20,6 +20,7 @@ private:
     juce::Label title, status, filename, masterLabel, presenceLabel, depthLabel;
     juce::TextButton chooseFolder { "Choose capture folder" };
     juce::TextButton rescan { "Rescan" };
+    juce::TextButton favouriteButton { "☆ Favourite" };
     juce::ComboBox master, presence, depth;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SlamminMarshallAudioProcessorEditor)
