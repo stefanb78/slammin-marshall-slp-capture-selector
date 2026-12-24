@@ -123,6 +123,19 @@ void SlamminMarshallAudioProcessorEditor::applyCurrentSelection()
 
 void SlamminMarshallAudioProcessorEditor::timerCallback()
 {
+    const int masterId = processor.getSelectedMasterVolume() == 10 ? 2 : 1;
+    const int presenceId = processor.getSelectedPresence() + 1;
+    const int depthId = processor.getSelectedDepth() + 1;
+
+    if (master.getSelectedId() != masterId)
+        master.setSelectedId(masterId, juce::dontSendNotification);
+    if (presence.getSelectedId() != presenceId)
+        presence.setSelectedId(presenceId, juce::dontSendNotification);
+    if (depth.getSelectedId() != depthId)
+        depth.setSelectedId(depthId, juce::dontSendNotification);
+
+    refreshSelectorAvailability();
+
     status.setText(processor.getStatus(), juce::dontSendNotification);
     const auto name = processor.getSelectedFilename();
     filename.setText(name.isNotEmpty() ? "CURRENT CAPTURE: " + name : "CURRENT CAPTURE: NONE", juce::dontSendNotification);

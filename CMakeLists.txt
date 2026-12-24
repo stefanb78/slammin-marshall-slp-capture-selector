@@ -65,6 +65,7 @@ if(SLAMMIN_FETCH_NAMCORE)
     add_library(NAMCore STATIC ${NAM_CORE_SOURCES})
     target_compile_features(NAMCore PUBLIC cxx_std_20)
     target_include_directories(NAMCore PUBLIC
+        "${namcore_SOURCE_DIR}"
         "${namcore_SOURCE_DIR}/NAM"
         "${namcore_SOURCE_DIR}/Dependencies/eigen"
         "${namcore_SOURCE_DIR}/Dependencies/nlohmann"
