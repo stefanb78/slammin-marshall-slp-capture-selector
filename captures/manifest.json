@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "sourceArchive": "Marshall 1959 SLP MK II 100W EL34 Poweramp [Hyper Accuracy].zip",
+  "modelFormatVersion": "0.7.0",
+  "architecture": "SlimmableContainer",
+  "sampleRate": 48000,
+  "channels": {
+    "input": 1,
+    "output": 1
+  },
+  "submodels": 2,
+  "creator": "slamminmofo",
+  "masterVolumeUiToFilename": {
+    "5": "5",
+    "10": "9"
+  },
+  "capturesPerMasterVolume": 23,
+  "totalCaptures": 46,
+  "presenceValues": [
+    0,
+    3,
+    5,
+    8,
+    9
+  ],
+  "depthValues": [
+    0,
+    3,
+    5,
+    8,
+    9
+  ],
+  "availableDepthByPresence": {
+    "0": [
+      0,
+      3,
+      5,
+      8
+    ],
+    "3": [
+      0,
+      3,
+      5,
+      8
+    ],
+    "5": [
+      0,
+      3,
+      5,
+      8,
+      9
+    ],
+    "8": [
+      0,
+      3,
+      5,
+      8,
+      9
+    ],
+    "9": [
+      0,
+      3,
+      5,
+      8,
+      9
+    ]
+  },
+  "filenamePattern": "SLAMMIN_MARSHALL_SLP_PA_MV{5|9}_P{0..9}_D{0..9}_S.nam",
+  "notes": [
+    "All values are grounded in inspection of the user-supplied archive.",
+    "The filename suffix _S is not treated as evidence of stereo; model JSON declares one input and one output channel.",
+    "Only entries with an actual capture file are valid selector choices.",
+    "Manifest records the available parameter values; the runtime scanner must still confirm the selected folder's actual files."
+  ]
+}
