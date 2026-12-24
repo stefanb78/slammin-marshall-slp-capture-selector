@@ -1,0 +1,8 @@
+/build/
+/cmake-build-*/
+/.vs/
+*.user
+*.suo
+*.nam
+*.zip
+.DS_Store
