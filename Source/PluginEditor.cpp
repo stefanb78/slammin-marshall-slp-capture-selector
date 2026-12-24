@@ -4,14 +4,29 @@ SlamminMarshallAudioProcessorEditor::SlamminMarshallAudioProcessorEditor(
     SlamminMarshallAudioProcessor& p)
     : AudioProcessorEditor(&p), processor(p)
 {
-    setSize(560, 360);
+    setSize(600, 390);
+
     title.setText("SLAMMIN' MARSHALL SLP", juce::dontSendNotification);
     title.setJustificationType(juce::Justification::centred);
-    title.setFont(juce::Font(juce::FontOptions(24.0f, juce::Font::bold)));
+    title.setFont(juce::Font(juce::FontOptions(25.0f, juce::Font::bold)));
     addAndMakeVisible(title);
 
-    status.setText(processor.getStatus(), juce::dontSendNotification);
+    masterLabel.setText("MASTER VOLUME", juce::dontSendNotification);
+    presenceLabel.setText("PRESENCE", juce::dontSendNotification);
+    depthLabel.setText("DEPTH", juce::dontSendNotification);
+    for (auto* label : { &masterLabel, &presenceLabel, &depthLabel })
+    {
+        label->setColour(juce::Label::textColourId, juce::Colour(0xffd9cbb5));
+        label->setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
+        addAndMakeVisible(*label);
+    }
+
+    filename.setJustificationType(juce::Justification::centred);
+    filename.setColour(juce::Label::textColourId, juce::Colour(0xffe1b77e));
+    addAndMakeVisible(filename);
+
     status.setJustificationType(juce::Justification::centred);
+    status.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible(status);
 
     addAndMakeVisible(chooseFolder);
@@ -21,12 +36,16 @@ SlamminMarshallAudioProcessorEditor::SlamminMarshallAudioProcessorEditor(
     rescan.onClick = [this]
     {
         processor.rescanCaptures();
-        status.setText(processor.getStatus(), juce::dontSendNotification);
+        refreshSelectorAvailability();
     };
 
-    master.addItem("Master Volume 5", 1);
-    master.addItem("Master Volume 10", 2);
-    master.setSelectedId(1);
+    master.addItem("5", 1);
+    master.addItem("10", 2);
+    master.onChange = [this]
+    {
+        refreshSelectorAvailability();
+        applyCurrentSelection();
+    };
     addAndMakeVisible(master);
 
     for (int i = 0; i <= 9; ++i)
@@ -34,10 +53,79 @@ SlamminMarshallAudioProcessorEditor::SlamminMarshallAudioProcessorEditor(
         presence.addItem(juce::String(i), i + 1);
         depth.addItem(juce::String(i), i + 1);
     }
-    presence.setSelectedId(1);
-    depth.setSelectedId(1);
+    presence.onChange = [this]
+    {
+        refreshSelectorAvailability();
+        applyCurrentSelection();
+    };
+    depth.onChange = [this] { applyCurrentSelection(); };
     addAndMakeVisible(presence);
     addAndMakeVisible(depth);
+
+    master.setSelectedId(processor.getSelectedMasterVolume() == 10 ? 2 : 1, juce::dontSendNotification);
+    presence.setSelectedId(processor.getSelectedPresence() + 1, juce::dontSendNotification);
+    depth.setSelectedId(processor.getSelectedDepth() + 1, juce::dontSendNotification);
+    refreshSelectorAvailability();
+
+    startTimerHz(4);
+    timerCallback();
+}
+
+void SlamminMarshallAudioProcessorEditor::refreshSelectorAvailability()
+{
+    const int mv = master.getSelectedId() == 2 ? 10 : 5;
+    const int p = std::max(0, presence.getSelectedId() - 1);
+
+    for (int i = 0; i <= 9; ++i)
+    {
+        presence.setItemEnabled(i + 1, processor.hasPresence(mv, i));
+        depth.setItemEnabled(i + 1, processor.hasDepth(mv, p, i));
+    }
+
+    if (!processor.hasPresence(mv, p))
+    {
+        for (int i = 0; i <= 9; ++i)
+        {
+            if (processor.hasPresence(mv, i))
+            {
+                presence.setSelectedId(i + 1, juce::dontSendNotification);
+                break;
+            }
+        }
+    }
+
+    const int selectedP = std::max(0, presence.getSelectedId() - 1);
+    if (!processor.hasDepth(mv, selectedP, std::max(0, depth.getSelectedId() - 1)))
+    {
+        for (int i = 0; i <= 9; ++i)
+        {
+            if (processor.hasDepth(mv, selectedP, i))
+            {
+                depth.setSelectedId(i + 1, juce::dontSendNotification);
+                break;
+            }
+        }
+    }
+}
+
+void SlamminMarshallAudioProcessorEditor::applyCurrentSelection()
+{
+    if (master.getSelectedId() == 0 || presence.getSelectedId() == 0 || depth.getSelectedId() == 0)
+        return;
+
+    const int mv = master.getSelectedId() == 2 ? 10 : 5;
+    const int p = presence.getSelectedId() - 1;
+    const int d = depth.getSelectedId() - 1;
+    if (processor.isCaptureAvailable(mv, p, d))
+        processor.setCaptureSelection(mv, p, d);
+    timerCallback();
+}
+
+void SlamminMarshallAudioProcessorEditor::timerCallback()
+{
+    status.setText(processor.getStatus(), juce::dontSendNotification);
+    const auto name = processor.getSelectedFilename();
+    filename.setText(name.isNotEmpty() ? "CURRENT CAPTURE: " + name : "CURRENT CAPTURE: NONE", juce::dontSendNotification);
 }
 
 void SlamminMarshallAudioProcessorEditor::paint(juce::Graphics& g)
@@ -46,23 +134,28 @@ void SlamminMarshallAudioProcessorEditor::paint(juce::Graphics& g)
     g.setColour(juce::Colour(0xffd6d0c3));
     g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(8.0f), 10.0f, 1.5f);
     g.setColour(juce::Colour(0xffb87333));
-    g.drawLine(24.0f, 62.0f, (float)getWidth() - 24.0f, 62.0f, 2.0f);
+    g.drawLine(24.0f, 66.0f, static_cast<float>(getWidth()) - 24.0f, 66.0f, 2.0f);
     g.setColour(juce::Colours::white);
-    g.setFont(14.0f);
-    g.drawText("CAPTURE SELECTOR  •  DEVELOPMENT BUILD", 0, 72, getWidth(), 22,
+    g.setFont(13.0f);
+    g.drawText("CAPTURE SELECTOR", 0, 76, getWidth(), 22, juce::Justification::centred);
+    g.setColour(juce::Colour(0xff8a8a8a));
+    g.drawText("Only combinations present in the selected folder are enabled.", 0, 105, getWidth(), 20,
                juce::Justification::centred);
-    g.drawText("Master Volume", 54, 132, 140, 24, juce::Justification::left);
-    g.drawText("Presence", 54, 194, 140, 24, juce::Justification::left);
-    g.drawText("Depth", 54, 244, 140, 24, juce::Justification::left);
 }
 
 void SlamminMarshallAudioProcessorEditor::resized()
 {
-    title.setBounds(24, 16, getWidth() - 48, 42);
-    status.setBounds(20, getHeight() - 72, getWidth() - 40, 24);
-    chooseFolder.setBounds(54, 94, 210, 30);
-    rescan.setBounds(278, 94, 110, 30);
-    master.setBounds(220, 130, 220, 28);
-    presence.setBounds(220, 190, 220, 28);
-    depth.setBounds(220, 240, 220, 28);
+    title.setBounds(24, 18, getWidth() - 48, 42);
+    chooseFolder.setBounds(55, 132, 210, 32);
+    rescan.setBounds(280, 132, 110, 32);
+
+    masterLabel.setBounds(70, 190, 145, 24);
+    master.setBounds(250, 188, 250, 28);
+    presenceLabel.setBounds(70, 240, 145, 24);
+    presence.setBounds(250, 238, 250, 28);
+    depthLabel.setBounds(70, 290, 145, 24);
+    depth.setBounds(250, 288, 250, 28);
+
+    filename.setBounds(20, 332, getWidth() - 40, 22);
+    status.setBounds(20, 356, getWidth() - 40, 24);
 }
