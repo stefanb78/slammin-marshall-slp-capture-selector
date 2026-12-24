@@ -1,49 +1,243 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <exception>
+
 namespace
 {
 juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
 {
-    std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
-    p.push_back(std::make_unique<juce::AudioParameterFloat>("master", "Master Volume",
-        juce::NormalisableRange<float>(5.0f, 10.0f, 5.0f), 5.0f));
-    p.push_back(std::make_unique<juce::AudioParameterInt>("presence", "Presence", 0, 9, 0));
-    p.push_back(std::make_unique<juce::AudioParameterInt>("depth", "Depth", 0, 9, 0));
-    return { p.begin(), p.end() };
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> parameters;
+    parameters.push_back(std::make_unique<juce::AudioParameterFloat>(
+        "master", "Master Volume", juce::NormalisableRange<float>(5.0f, 10.0f, 5.0f), 5.0f));
+    parameters.push_back(std::make_unique<juce::AudioParameterInt>("presence", "Presence", 0, 9, 0));
+    parameters.push_back(std::make_unique<juce::AudioParameterInt>("depth", "Depth", 0, 9, 0));
+    return { parameters.begin(), parameters.end() };
 }
+}
+
+bool SlamminMarshallAudioProcessor::RetiredModelQueue::hasSpace() const noexcept
+{
+    const auto write = writeIndex.load(std::memory_order_relaxed);
+    const auto next = (write + 1) % capacity;
+    return next != readIndex.load(std::memory_order_acquire);
+}
+
+bool SlamminMarshallAudioProcessor::RetiredModelQueue::tryPush(nam::DSP* model) noexcept
+{
+    const auto write = writeIndex.load(std::memory_order_relaxed);
+    const auto next = (write + 1) % capacity;
+    if (next == readIndex.load(std::memory_order_acquire))
+        return false;
+
+    slots[write] = model;
+    writeIndex.store(next, std::memory_order_release);
+    return true;
+}
+
+bool SlamminMarshallAudioProcessor::RetiredModelQueue::tryPop(nam::DSP*& model) noexcept
+{
+    const auto read = readIndex.load(std::memory_order_relaxed);
+    if (read == writeIndex.load(std::memory_order_acquire))
+        return false;
+
+    model = slots[read];
+    slots[read] = nullptr;
+    readIndex.store((read + 1) % capacity, std::memory_order_release);
+    return true;
 }
 
 SlamminMarshallAudioProcessor::SlamminMarshallAudioProcessor()
     : AudioProcessor(BusesProperties()
-        .withInput("Input", juce::AudioChannelSet::mono(), true)
         .withInput("Input", juce::AudioChannelSet::stereo(), true)
-        .withOutput("Output", juce::AudioChannelSet::mono(), true)
         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, "PARAMETERS", makeParameters())
 {
+    loaderThread = std::thread([this] { loaderLoop(); });
 }
 
-SlamminMarshallAudioProcessor::~SlamminMarshallAudioProcessor() = default;
+SlamminMarshallAudioProcessor::~SlamminMarshallAudioProcessor()
+{
+    cancelPendingUpdate();
+    {
+        std::lock_guard<std::mutex> lock(requestMutex);
+        stopping = true;
+    }
+    requestCondition.notify_one();
+    if (loaderThread.joinable())
+        loaderThread.join();
 
-void SlamminMarshallAudioProcessor::prepareToPlay(double, int) {}
-void SlamminMarshallAudioProcessor::releaseResources() {}
+    delete pendingModel.exchange(nullptr, std::memory_order_acq_rel);
+    delete activeModel;
+    delete transitionOldModel;
+
+    nam::DSP* retired = nullptr;
+    while (retiredModels.tryPop(retired))
+        delete retired;
+}
+
+void SlamminMarshallAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
+{
+    preparedBlockSize = std::max(1, samplesPerBlock);
+    monoInput.assign(static_cast<size_t>(preparedBlockSize), 0.0f);
+    newModelOutput.assign(static_cast<size_t>(preparedBlockSize), 0.0f);
+    oldModelOutput.assign(static_cast<size_t>(preparedBlockSize), 0.0f);
+
+    requestedSampleRate.store(sampleRate, std::memory_order_release);
+    requestedBlockSize.store(preparedBlockSize, std::memory_order_release);
+    if (activeModel != nullptr)
+    {
+        // A new engine instance will be prepared off the audio thread at the
+        // requested host rate. Until it is ready, pass audio through.
+        // The current instance remains alive for a click-free transition.
+    }
+
+    std::filesystem::path currentFile;
+    {
+        std::lock_guard<std::mutex> lock(requestMutex);
+        currentFile = selectedFile;
+    }
+    if (!currentFile.empty())
+    {
+        setStatus("Preparing capture for " + juce::String(sampleRate, 0) + " Hz...");
+        requestModelLoad(currentFile);
+    }
+}
+
+void SlamminMarshallAudioProcessor::releaseResources()
+{
+}
 
 bool SlamminMarshallAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 {
     const auto input = layouts.getMainInputChannelSet();
     const auto output = layouts.getMainOutputChannelSet();
-    return input == output && (input == juce::AudioChannelSet::mono()
-                               || input == juce::AudioChannelSet::stereo());
+    return input == output &&
+           (input == juce::AudioChannelSet::mono() || input == juce::AudioChannelSet::stereo());
+}
+
+void SlamminMarshallAudioProcessor::applyPendingModel() noexcept
+{
+    if (transitionOldModel != nullptr)
+        return;
+
+    auto* candidate = pendingModel.load(std::memory_order_acquire);
+    if (candidate == nullptr || (activeModel != nullptr && !retiredModels.hasSpace()))
+        return;
+
+    if (!pendingModel.compare_exchange_strong(candidate, nullptr,
+                                               std::memory_order_acq_rel,
+                                               std::memory_order_acquire))
+        return;
+
+    if (activeModel != nullptr)
+    {
+        transitionOldModel = activeModel;
+        activeModel = candidate;
+        crossfadePosition = 0;
+        const auto sr = requestedSampleRate.load(std::memory_order_acquire);
+        crossfadeLength = std::max(1, static_cast<int>(std::round(sr * 0.035)));
+    }
+    else
+    {
+        activeModel = candidate;
+        crossfadePosition = 0;
+        crossfadeLength = 0;
+    }
+
+    if (auto* adapter = dynamic_cast<ResamplingNAM*>(candidate))
+        pendingLatency.store(adapter->GetLatency(), std::memory_order_release);
+    triggerAsyncUpdate();
 }
 
 void SlamminMarshallAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
     juce::ignoreUnused(midi);
-    // Intentionally silent scaffold. Real NAM inference must be integrated
-    // before this processor can be considered usable.
-    buffer.clear();
+
+    applyPendingModel();
+
+    const int inputChannels = getTotalNumInputChannels();
+    const int outputChannels = getTotalNumOutputChannels();
+    const int totalSamples = buffer.getNumSamples();
+
+    for (int start = 0; start < totalSamples; start += preparedBlockSize)
+    {
+        const int frames = std::min(preparedBlockSize, totalSamples - start);
+        auto* monoIn = monoInput.data();
+        auto* newOut = newModelOutput.data();
+        auto* oldOut = oldModelOutput.data();
+
+        const float* inLeft = inputChannels > 0 ? buffer.getReadPointer(0, start) : nullptr;
+        const float* inRight = inputChannels > 1 ? buffer.getReadPointer(1, start) : nullptr;
+
+        if (inputChannels > 1 && inRight != nullptr)
+        {
+            for (int i = 0; i < frames; ++i)
+                monoIn[i] = 0.5f * (inLeft[i] + inRight[i]);
+        }
+        else if (inLeft != nullptr)
+        {
+            std::copy_n(inLeft, frames, monoIn);
+        }
+        else
+        {
+            std::fill_n(monoIn, frames, 0.0f);
+        }
+
+        if (activeModel != nullptr)
+        {
+            NAM_SAMPLE* inputPointers[1] { monoIn };
+            NAM_SAMPLE* newOutputPointers[1] { newOut };
+            activeModel->process(inputPointers, newOutputPointers, frames);
+
+            bool doingCrossfade = transitionOldModel != nullptr && crossfadeLength > 0;
+            if (doingCrossfade)
+            {
+                NAM_SAMPLE* oldOutputPointers[1] { oldOut };
+                transitionOldModel->process(inputPointers, oldOutputPointers, frames);
+            }
+
+            for (int i = 0; i < frames; ++i)
+            {
+                float sample = newOut[i];
+                if (doingCrossfade && crossfadePosition < crossfadeLength)
+                {
+                    const float amount = std::clamp(
+                        static_cast<float>(crossfadePosition) / static_cast<float>(crossfadeLength), 0.0f, 1.0f);
+                    sample = oldOut[i] * (1.0f - amount) + newOut[i] * amount;
+                    ++crossfadePosition;
+                }
+
+                for (int channel = 0; channel < outputChannels; ++channel)
+                    buffer.setSample(channel, start + i, sample);
+            }
+
+            if (transitionOldModel != nullptr && crossfadePosition >= crossfadeLength)
+            {
+                // Capacity was checked before the transition began; the single
+                // consumer can only make more space while this fade is active.
+                if (retiredModels.tryPush(transitionOldModel))
+                    transitionOldModel = nullptr;
+            }
+        }
+        else
+        {
+            // Until a capture is loaded, the plug-in is a transparent pass-through.
+            for (int channel = 0; channel < outputChannels; ++channel)
+            {
+                if (channel < inputChannels)
+                    buffer.copyFrom(channel, start, buffer, channel, start, frames);
+                else if (inputChannels == 1)
+                    buffer.copyFrom(channel, start, buffer, 0, start, frames);
+                else
+                    buffer.clear(channel, start, frames);
+            }
+        }
+    }
 }
 
 juce::AudioProcessorEditor* SlamminMarshallAudioProcessor::createEditor()
@@ -51,48 +245,257 @@ juce::AudioProcessorEditor* SlamminMarshallAudioProcessor::createEditor()
     return new SlamminMarshallAudioProcessorEditor(*this);
 }
 
+void SlamminMarshallAudioProcessor::setStatus(const juce::String& newStatus)
+{
+    std::lock_guard<std::mutex> lock(statusMutex);
+    status = newStatus;
+}
+
+juce::String SlamminMarshallAudioProcessor::getStatus() const
+{
+    std::lock_guard<std::mutex> lock(statusMutex);
+    return status;
+}
+
+juce::String SlamminMarshallAudioProcessor::getSelectedFilename() const
+{
+    std::lock_guard<std::mutex> lock(statusMutex);
+    return selectedFilename;
+}
+
+int SlamminMarshallAudioProcessor::getSelectedMasterVolume() const
+{
+    return static_cast<int>(std::lround(parameters.getRawParameterValue("master")->load()));
+}
+
+int SlamminMarshallAudioProcessor::getSelectedPresence() const
+{
+    return static_cast<int>(std::lround(parameters.getRawParameterValue("presence")->load()));
+}
+
+int SlamminMarshallAudioProcessor::getSelectedDepth() const
+{
+    return static_cast<int>(std::lround(parameters.getRawParameterValue("depth")->load()));
+}
+
+bool SlamminMarshallAudioProcessor::isCaptureAvailable(int masterVolumeUi, int presence, int depth) const
+{
+    if (!slammin::CaptureCatalog::isValidCombination(masterVolumeUi, presence, depth))
+        return false;
+
+    const int token = masterVolumeUi == 10 ? 9 : 5;
+    return std::any_of(captures.begin(), captures.end(), [&](const auto& capture)
+    {
+        return capture.id.masterVolumeFileToken == token &&
+               capture.id.presence == presence &&
+               capture.id.depth == depth;
+    });
+}
+
+bool SlamminMarshallAudioProcessor::hasPresence(int masterVolumeUi, int presence) const
+{
+    const int token = masterVolumeUi == 10 ? 9 : 5;
+    return std::any_of(captures.begin(), captures.end(), [&](const auto& capture)
+    {
+        return capture.id.masterVolumeFileToken == token && capture.id.presence == presence;
+    });
+}
+
+bool SlamminMarshallAudioProcessor::hasDepth(int masterVolumeUi, int presence, int depth) const
+{
+    return isCaptureAvailable(masterVolumeUi, presence, depth);
+}
+
+void SlamminMarshallAudioProcessor::setCaptureSelection(int masterVolumeUi, int presence, int depth)
+{
+    if (!slammin::CaptureCatalog::isValidCombination(masterVolumeUi, presence, depth))
+    {
+        setStatus("That Presence / Depth combination is not part of the supplied capture set.");
+        return;
+    }
+
+    auto setParameter = [this](const juce::String& id, float value)
+    {
+        if (auto* parameter = parameters.getParameter(id))
+            parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+    };
+    setParameter("master", static_cast<float>(masterVolumeUi));
+    setParameter("presence", static_cast<float>(presence));
+    setParameter("depth", static_cast<float>(depth));
+
+    if (!isCaptureAvailable(masterVolumeUi, presence, depth))
+    {
+        setStatus("Capture not found in the selected folder; no substitute was loaded.");
+        return;
+    }
+
+    const int token = masterVolumeUi == 10 ? 9 : 5;
+    const auto it = std::find_if(captures.begin(), captures.end(), [&](const auto& capture)
+    {
+        return capture.id.masterVolumeFileToken == token &&
+               capture.id.presence == presence &&
+               capture.id.depth == depth;
+    });
+
+    if (it != captures.end())
+        requestModelLoad(it->file);
+}
+
+void SlamminMarshallAudioProcessor::requestModelLoad(const std::filesystem::path& file)
+{
+    if (file.empty())
+        return;
+
+    {
+        std::lock_guard<std::mutex> lock(requestMutex);
+        requestedFile = file;
+        selectedFile = file;
+        ++requestSerial;
+    }
+    setStatus("Loading " + juce::String(file.filename().string()) + "...");
+    requestCondition.notify_one();
+}
+
+void SlamminMarshallAudioProcessor::drainRetiredModels()
+{
+    nam::DSP* retired = nullptr;
+    while (retiredModels.tryPop(retired))
+        delete retired;
+}
+
+void SlamminMarshallAudioProcessor::loaderLoop()
+{
+    std::uint64_t handledSerial = 0;
+
+    for (;;)
+    {
+        std::filesystem::path fileToLoad;
+        std::uint64_t serial = 0;
+        {
+            std::unique_lock<std::mutex> lock(requestMutex);
+            requestCondition.wait_for(lock, std::chrono::milliseconds(8), [&]
+            {
+                return stopping || requestSerial != handledSerial;
+            });
+
+            if (stopping)
+                break;
+
+            if (requestSerial != handledSerial)
+            {
+                fileToLoad = requestedFile;
+                serial = requestSerial;
+                handledSerial = serial;
+            }
+        }
+
+        drainRetiredModels();
+        if (fileToLoad.empty())
+            continue;
+
+        try
+        {
+            auto loaded = nam::get_dsp(fileToLoad, nam::DspLoadOptions { std::optional<bool> { false } });
+            if (!loaded || loaded->NumInputChannels() != 1 || loaded->NumOutputChannels() != 1)
+                throw std::runtime_error("The selected capture is not a mono-input, mono-output NAM model.");
+
+            auto prepared = std::make_unique<ResamplingNAM>(
+                std::move(loaded),
+                requestedSampleRate.load(std::memory_order_acquire),
+                requestedBlockSize.load(std::memory_order_acquire));
+
+            {
+                std::lock_guard<std::mutex> lock(requestMutex);
+                if (serial != requestSerial)
+                    continue; // A newer UI selection superseded this load.
+            }
+
+            auto* displaced = pendingModel.exchange(prepared.release(), std::memory_order_acq_rel);
+            delete displaced;
+
+            const int latency = dynamic_cast<ResamplingNAM*>(pendingModel.load(std::memory_order_acquire))->GetLatency();
+            pendingLatency.store(latency, std::memory_order_release);
+            triggerAsyncUpdate();
+
+            {
+                std::lock_guard<std::mutex> lock(statusMutex);
+                selectedFilename = juce::String(fileToLoad.filename().string());
+                status = "Loaded " + selectedFilename;
+            }
+        }
+        catch (const std::exception& error)
+        {
+            setStatus("NAM load failed: " + juce::String(error.what()));
+        }
+    }
+
+    drainRetiredModels();
+}
+
+void SlamminMarshallAudioProcessor::handleAsyncUpdate()
+{
+    setLatencySamples(pendingLatency.exchange(0, std::memory_order_acq_rel));
+}
+
 void SlamminMarshallAudioProcessor::chooseCaptureFolder()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
-        "Select folder containing the SLAMMIN' SLP .nam captures",
+        "Select the folder containing the SLAMMIN' MARSHALL SLP .nam captures",
         captureFolder, "*.nam");
 
     chooser->launchAsync(juce::FileBrowserComponent::openMode
                          | juce::FileBrowserComponent::canSelectDirectories,
-        [this, chooser](const juce::FileChooser& fc)
+        [this, chooser](const juce::FileChooser& fileChooser)
         {
-            const auto selected = fc.getResult();
-            if (selected.isDirectory())
-            {
-                captureFolder = selected;
-                rescanCaptures();
-            }
+            const auto selected = fileChooser.getResult();
+            if (!selected.isDirectory())
+                return;
+
+            captureFolder = selected;
+            rescanCaptures();
+
+            if (isCaptureAvailable(5, 0, 0))
+                setCaptureSelection(5, 0, 0);
+            else if (!captures.empty())
+                setCaptureSelection(slammin::CaptureCatalog::uiMasterVolume(captures.front().id),
+                                     captures.front().id.presence,
+                                     captures.front().id.depth);
         });
 }
 
 void SlamminMarshallAudioProcessor::rescanCaptures()
 {
     captures = slammin::CaptureCatalog::scan(captureFolder.getFullPathName().toStdString());
-    status = juce::String(captures.size()) + " matching captures found; NAM inference not connected";
+    setStatus(juce::String(captures.size()) + " matching captures found in selected folder.");
 }
 
-void SlamminMarshallAudioProcessor::getStateInformation(juce::MemoryBlock& dest)
+void SlamminMarshallAudioProcessor::getStateInformation(juce::MemoryBlock& destinationData)
 {
-    projectState.setProperty("captureFolder", captureFolder.getFullPathName(), nullptr);
-    if (auto xml = projectState.createXml())
-        copyXmlToBinary(*xml, dest);
+    auto state = parameters.copyState();
+    state.setProperty("captureFolder", captureFolder.getFullPathName(), nullptr);
+    state.setProperty("masterVolume", getSelectedMasterVolume(), nullptr);
+    state.setProperty("presence", getSelectedPresence(), nullptr);
+    state.setProperty("depth", getSelectedDepth(), nullptr);
+    if (auto xml = state.createXml())
+        copyXmlToBinary(*xml, destinationData);
 }
 
-void SlamminMarshallAudioProcessor::setStateInformation(const void* data, int size)
+void SlamminMarshallAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
-    if (auto xml = getXmlFromBinary(data, size))
+    if (auto xml = getXmlFromBinary(data, sizeInBytes))
     {
-        auto restored = juce::ValueTree::fromXml(*xml);
-        if (restored.isValid())
+        auto state = juce::ValueTree::fromXml(*xml);
+        if (state.isValid())
         {
-            projectState = restored;
-            captureFolder = juce::File(projectState.getProperty("captureFolder").toString());
+            parameters.replaceState(state);
+            captureFolder = juce::File(state.getProperty("captureFolder").toString());
             rescanCaptures();
+
+            const int master = static_cast<int>(state.getProperty("masterVolume", 5));
+            const int presence = static_cast<int>(state.getProperty("presence", 0));
+            const int depth = static_cast<int>(state.getProperty("depth", 0));
+            if (isCaptureAvailable(master, presence, depth))
+                setCaptureSelection(master, presence, depth);
         }
     }
 }
