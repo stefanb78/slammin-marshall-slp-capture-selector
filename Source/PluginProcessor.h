@@ -70,7 +70,7 @@ private:
         std::atomic<size_t> readIndex { 0 };
     };
 
-    void requestModelLoad(const std::filesystem::path& file);
+    void requestModelLoad(const std::filesystem::path& file, bool forceReload = false);
     void loaderLoop();
     void drainRetiredModels();
     void applyPendingModel() noexcept;
@@ -89,6 +89,8 @@ private:
     std::condition_variable requestCondition;
     std::filesystem::path requestedFile;
     std::filesystem::path selectedFile;
+    std::filesystem::path loadedFile;
+    std::filesystem::path loadingFile;
     std::uint64_t requestSerial = 0;
     bool stopping = false;
     std::thread loaderThread;

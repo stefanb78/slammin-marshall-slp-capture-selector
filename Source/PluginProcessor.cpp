@@ -116,7 +116,7 @@ void SlamminMarshallAudioProcessor::prepareToPlay(double sampleRate, int samples
     if (!currentFile.empty())
     {
         setStatus("Preparing capture for " + juce::String(sampleRate, 0) + " Hz...");
-        requestModelLoad(currentFile);
+        requestModelLoad(currentFile, true);
     }
 }
 void SlamminMarshallAudioProcessor::releaseResources()
@@ -133,11 +133,14 @@ bool SlamminMarshallAudioProcessor::isBusesLayoutSupported(const BusesLayout& la
 
 void SlamminMarshallAudioProcessor::applyPendingModel() noexcept
 {
+    const bool immediateSwap = forceImmediateSwap.load(std::memory_order_acquire);
+    if (transitionOldModel != nullptr && !immediateSwap)
+        return;
+
     auto* candidate = pendingModel.load(std::memory_order_acquire);
     if (candidate == nullptr)
         return;
 
-    const bool immediateSwap = forceImmediateSwap.load(std::memory_order_acquire);
     const size_t retiredSlotsNeeded = immediateSwap
         ? static_cast<size_t>(activeModel != nullptr) + static_cast<size_t>(transitionOldModel != nullptr)
         : static_cast<size_t>(activeModel != nullptr);
@@ -421,17 +424,34 @@ void SlamminMarshallAudioProcessor::setCaptureSelection(int masterVolumeUi, int 
     }
 }
 
-void SlamminMarshallAudioProcessor::requestModelLoad(const std::filesystem::path& file)
+void SlamminMarshallAudioProcessor::requestModelLoad(
+    const std::filesystem::path& file, bool forceReload)
 {
     if (file.empty())
         return;
 
+    nam::DSP* stalePending = nullptr;
     {
         std::lock_guard<std::mutex> lock(requestMutex);
+        if (!forceReload && selectedFile == file &&
+            (loadingFile == file || loadedFile == file))
+            return;
+
+        if (selectedFile != file || forceReload)
+            loadedFile.clear();
+
         requestedFile = file;
         selectedFile = file;
+        loadingFile = file;
         ++requestSerial;
+
+        // The model has not been claimed by the audio thread if it is still in
+        // pendingModel. Removing it here prevents a previous choice from being
+        // applied after a newer request.
+        stalePending = pendingModel.exchange(nullptr, std::memory_order_acq_rel);
     }
+
+    delete stalePending;
     setStatus("Loading " + juce::String(file.filename().string()) + "...");
     requestCondition.notify_one();
 }
@@ -484,15 +504,17 @@ void SlamminMarshallAudioProcessor::loaderLoop()
                 requestedSampleRate.load(std::memory_order_acquire),
                 requestedBlockSize.load(std::memory_order_acquire));
 
+            const int latency = prepared->GetLatency();
+            nam::DSP* displaced = nullptr;
             {
                 std::lock_guard<std::mutex> lock(requestMutex);
                 if (serial != requestSerial)
-                    continue; // A newer UI selection superseded this load.
-            }
+                    continue; // The newer request owns the pending slot.
 
-            const int latency = prepared->GetLatency();
-            auto* candidate = prepared.release();
-            auto* displaced = pendingModel.exchange(candidate, std::memory_order_acq_rel);
+                loadedFile = fileToLoad;
+                loadingFile.clear();
+                displaced = pendingModel.exchange(prepared.release(), std::memory_order_acq_rel);
+            }
             delete displaced;
 
             pendingLatency.store(latency, std::memory_order_release);
@@ -506,7 +528,17 @@ void SlamminMarshallAudioProcessor::loaderLoop()
         }
         catch (const std::exception& error)
         {
-            setStatus("NAM load failed: " + juce::String(error.what()));
+            bool isCurrentRequest = false;
+            {
+                std::lock_guard<std::mutex> lock(requestMutex);
+                if (serial == requestSerial)
+                {
+                    loadingFile.clear();
+                    isCurrentRequest = true;
+                }
+            }
+            if (isCurrentRequest)
+                setStatus("NAM load failed: " + juce::String(error.what()));
         }
     }
 
