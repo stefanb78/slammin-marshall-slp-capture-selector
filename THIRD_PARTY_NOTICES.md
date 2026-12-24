@@ -14,7 +14,7 @@ https://github.com/sdatkinson/NeuralAmpModelerCore
 
 ## AudioDSPTools / iPlug2-origin resampler code
 
-The sample-rate adapter includes the official AudioDSPTools `ResamplingContainer` header. That header states that its implementation originated in iPlug2 and carries the iPlug2 permissive licence conditions: preserve its notice, do not misrepresent origin, and mark altered versions:
+The sample-rate adapter includes the official AudioDSPTools `ResamplingContainer` header from the pinned NAM Core submodule. Its implementation originated in iPlug2 and includes the iPlug2 permissive licence terms; its Lanczos dependency also includes the Surge Team's permissive GPL3 exception notice. The project supplies a tiny constants shim for the two iPlug constants referenced by these headers; it does not embed the iPlug framework. Preserve upstream notices, do not misrepresent origin, and mark alterations:
 https://github.com/sdatkinson/AudioDSPTools
 
 ## Transitive dependencies

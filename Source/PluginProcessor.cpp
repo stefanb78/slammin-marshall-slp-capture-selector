@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "NAM/get_dsp.h"
 
 #include <algorithm>
 #include <chrono>

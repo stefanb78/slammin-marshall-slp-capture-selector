@@ -7,10 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
-// AudioDSPTools expects this constant before the resampling header is included.
-#ifndef DEFAULT_BLOCK_SIZE
-#define DEFAULT_BLOCK_SIZE 2048
-#endif
+#include "IPlugConstantsCompat.h"
 #include "NAM/dsp.h"
 #include "NAM/slimmable.h"
 #include "dsp/ResamplingContainer/ResamplingContainer.h"
@@ -90,6 +87,6 @@ private:
     std::unique_ptr<nam::DSP> encapsulated;
     const double encapsulatedSampleRate;
     const bool supportsArbitraryRate;
-    dsp::ResamplingContainer<NAM_SAMPLE, 1, 12, 1> resampler;
+    dsp::ResamplingContainer<NAM_SAMPLE, 1, 12> resampler;
     std::function<void(NAM_SAMPLE**, NAM_SAMPLE**, int)> blockProcessor;
 };

@@ -73,7 +73,6 @@ if(SLAMMIN_FETCH_NAMCORE)
     )
     target_compile_definitions(NAMCore PUBLIC
         NAM_SAMPLE_FLOAT=1
-        DEFAULT_BLOCK_SIZE=2048
         NOMINMAX
         WIN32_LEAN_AND_MEAN
     )
@@ -114,7 +113,6 @@ target_compile_definitions(SlamminMarshallSLPCaptureSelector PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    DEFAULT_BLOCK_SIZE=2048
 )
 
 target_link_libraries(SlamminMarshallSLPCaptureSelector PRIVATE
