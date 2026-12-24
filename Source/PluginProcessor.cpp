@@ -190,7 +190,6 @@ void SlamminMarshallAudioProcessor::applyPendingModel() noexcept
 
     if (auto* adapter = dynamic_cast<ResamplingNAM*>(candidate))
         pendingLatency.store(adapter->GetLatency(), std::memory_order_release);
-    triggerAsyncUpdate();
 }
 
 void SlamminMarshallAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -201,10 +200,11 @@ void SlamminMarshallAudioProcessor::processBlock(juce::AudioBuffer<float>& buffe
     {
         const auto message = metadata.getMessage();
         if (message.isProgramChange())
+        {
             pendingMidiProgram.store(message.getProgramChangeNumber(), std::memory_order_release);
+            midiUpdateDispatchPending.store(true, std::memory_order_release);
+        }
     }
-    if (pendingMidiProgram.load(std::memory_order_acquire) >= 0)
-        triggerAsyncUpdate();
 
     applyPendingModel();
 
@@ -425,6 +425,40 @@ void SlamminMarshallAudioProcessor::setCaptureSelection(int masterVolumeUi, int 
     }
 }
 
+bool SlamminMarshallAudioProcessor::toggleCurrentFavourite()
+{
+    const auto filename = getSelectedFilename().toStdString();
+    if (filename.empty())
+        return false;
+
+    std::lock_guard<std::mutex> lock(favouritesMutex);
+    const auto it = favouriteFilenames.find(filename);
+    if (it != favouriteFilenames.end())
+    {
+        favouriteFilenames.erase(it);
+        return false;
+    }
+
+    favouriteFilenames.insert(filename);
+    return true;
+}
+
+bool SlamminMarshallAudioProcessor::isCurrentCaptureFavourite() const
+{
+    const auto filename = getSelectedFilename().toStdString();
+    if (filename.empty())
+        return false;
+
+    std::lock_guard<std::mutex> lock(favouritesMutex);
+    return favouriteFilenames.find(filename) != favouriteFilenames.end();
+}
+
+std::vector<std::string> SlamminMarshallAudioProcessor::getFavouriteFilenames() const
+{
+    std::lock_guard<std::mutex> lock(favouritesMutex);
+    return { favouriteFilenames.begin(), favouriteFilenames.end() };
+}
+
 void SlamminMarshallAudioProcessor::requestModelLoad(
     const std::filesystem::path& file, bool forceReload)
 {
@@ -491,6 +525,12 @@ void SlamminMarshallAudioProcessor::loaderLoop()
         }
 
         drainRetiredModels();
+
+        // Poll the audio-thread MIDI flag from this non-real-time worker. The
+        // audio callback never posts a JUCE message or acquires a mutex.
+        if (midiUpdateDispatchPending.exchange(false, std::memory_order_acq_rel))
+            triggerAsyncUpdate();
+
         if (fileToLoad.empty())
             continue;
 
@@ -570,20 +610,40 @@ void SlamminMarshallAudioProcessor::chooseCaptureFolder()
 
             captureFolder = selected;
             rescanCaptures();
-
-            if (isCaptureAvailable(5, 0, 0))
-                setCaptureSelection(5, 0, 0);
-            else if (!captures.empty())
-                setCaptureSelection(slammin::CaptureCatalog::uiMasterVolume(captures.front().id),
-                                     captures.front().id.presence,
-                                     captures.front().id.depth);
         });
 }
 
 void SlamminMarshallAudioProcessor::rescanCaptures()
 {
     captures = slammin::CaptureCatalog::scan(captureFolder.getFullPathName().toStdString());
-    setStatus(juce::String(captures.size()) + " matching captures found in selected folder.");
+    if (captures.empty())
+    {
+        setStatus("No matching SLAMMIN' SLP captures found in the selected folder.");
+        return;
+    }
+
+    const int master = getSelectedMasterVolume();
+    const int presence = getSelectedPresence();
+    const int depth = getSelectedDepth();
+    if (isCaptureAvailable(master, presence, depth))
+    {
+        const int token = master == 10 ? 9 : 5;
+        const auto it = std::find_if(captures.begin(), captures.end(), [&](const auto& entry)
+        {
+            return entry.id.masterVolumeFileToken == token &&
+                   entry.id.presence == presence &&
+                   entry.id.depth == depth;
+        });
+        if (it != captures.end())
+        {
+            requestModelLoad(it->file);
+            return;
+        }
+    }
+
+    const auto& first = captures.front();
+    setCaptureSelection(slammin::CaptureCatalog::uiMasterVolume(first.id),
+                        first.id.presence, first.id.depth);
 }
 
 void SlamminMarshallAudioProcessor::getStateInformation(juce::MemoryBlock& destinationData)
@@ -593,6 +653,15 @@ void SlamminMarshallAudioProcessor::getStateInformation(juce::MemoryBlock& desti
     state.setProperty("masterVolume", getSelectedMasterVolume(), nullptr);
     state.setProperty("presence", getSelectedPresence(), nullptr);
     state.setProperty("depth", getSelectedDepth(), nullptr);
+
+    juce::StringArray favourites;
+    {
+        std::lock_guard<std::mutex> lock(favouritesMutex);
+        for (const auto& filename : favouriteFilenames)
+            favourites.add(juce::String(filename));
+    }
+    state.setProperty("favouriteFilenames", favourites.joinIntoString("\n"), nullptr);
+
     if (auto xml = state.createXml())
         copyXmlToBinary(*xml, destinationData);
 }
@@ -606,8 +675,21 @@ void SlamminMarshallAudioProcessor::setStateInformation(const void* data, int si
         {
             parameters.replaceState(state);
             captureFolder = juce::File(state.getProperty("captureFolder").toString());
-            rescanCaptures();
 
+            juce::StringArray favourites;
+            favourites.addLines(state.getProperty("favouriteFilenames").toString());
+            {
+                std::lock_guard<std::mutex> lock(favouritesMutex);
+                favouriteFilenames.clear();
+                for (const auto& filename : favourites)
+                {
+                    const auto trimmed = filename.trim();
+                    if (trimmed.isNotEmpty())
+                        favouriteFilenames.insert(trimmed.toStdString());
+                }
+            }
+
+            rescanCaptures();
             const int master = static_cast<int>(state.getProperty("masterVolume", 5));
             const int presence = static_cast<int>(state.getProperty("presence", 0));
             const int depth = static_cast<int>(state.getProperty("depth", 0));

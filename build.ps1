@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Install,
+    [string]$CaptureFolder = "",
     [string]$Configuration = "Release"
 )
 $ErrorActionPreference = "Stop"
@@ -19,8 +20,19 @@ Write-Host "Building capture catalog tests..."
 Invoke-Native "cmake" @("--build", $Build, "--config", $Configuration, "--target", "CaptureCatalogTests")
 Write-Host "Running capture catalog tests..."
 Invoke-Native "ctest" @("--test-dir", $Build, "-C", $Configuration, "--output-on-failure")
-Write-Host "Building VST3..."
-Invoke-Native "cmake" @("--build", $Build, "--config", $Configuration, "--target", "SlamminMarshallSLPCaptureSelector_VST3")
+Write-Host "Building VST3 and NAM model smoke test..."
+Invoke-Native "cmake" @("--build", $Build, "--config", $Configuration, "--target", "SlamminMarshallSLPCaptureSelector_VST3", "NAMModelSmokeTest")
+
+if ($CaptureFolder -ne "") {
+    if (-not (Test-Path -LiteralPath $CaptureFolder -PathType Container)) {
+        throw "CaptureFolder does not exist or is not a directory: $CaptureFolder"
+    }
+    $SmokeTest = Get-ChildItem -Path $Build -Filter "NAMModelSmokeTest.exe" -Recurse -File |
+        Select-Object -First 1
+    if (-not $SmokeTest) { throw "NAMModelSmokeTest.exe was not produced." }
+    Write-Host "Loading and rendering all NAM files in $CaptureFolder ..."
+    Invoke-Native $SmokeTest.FullName @($CaptureFolder)
+}
 
 $Bundle = Get-ChildItem -Path $Build -Filter "*.vst3" -Recurse -Directory |
     Where-Object { $_.FullName -match "\\VST3\\[^\\]+\.vst3$" } |

@@ -39,6 +39,13 @@ SlamminMarshallAudioProcessorEditor::SlamminMarshallAudioProcessorEditor(
         refreshSelectorAvailability();
     };
 
+    addAndMakeVisible(favouriteButton);
+    favouriteButton.onClick = [this]
+    {
+        processor.toggleCurrentFavourite();
+        timerCallback();
+    };
+
     master.addItem("5", 1);
     master.addItem("10", 2);
     master.onChange = [this]
@@ -139,6 +146,9 @@ void SlamminMarshallAudioProcessorEditor::timerCallback()
     status.setText(processor.getStatus(), juce::dontSendNotification);
     const auto name = processor.getSelectedFilename();
     filename.setText(name.isNotEmpty() ? "CURRENT CAPTURE: " + name : "CURRENT CAPTURE: NONE", juce::dontSendNotification);
+
+    favouriteButton.setEnabled(name.isNotEmpty());
+    favouriteButton.setButtonText(processor.isCurrentCaptureFavourite() ? "★ Favourited" : "☆ Favourite");
 }
 
 void SlamminMarshallAudioProcessorEditor::paint(juce::Graphics& g)
@@ -161,6 +171,7 @@ void SlamminMarshallAudioProcessorEditor::resized()
     title.setBounds(24, 18, getWidth() - 48, 42);
     chooseFolder.setBounds(55, 132, 210, 32);
     rescan.setBounds(280, 132, 110, 32);
+    favouriteButton.setBounds(410, 132, 135, 32);
 
     masterLabel.setBounds(70, 190, 145, 24);
     master.setBounds(250, 188, 250, 28);

@@ -20,6 +20,8 @@ Last updated: 2026-12-24
 - Background model loading and staged audio-thread pointer handoff with transition crossfade.
 - Basic UI, folder scanning, rescan, selected filename/status, and REAPER project state for folder/parameters.
 - Preliminary MIDI Program Change mapping to sorted capture-list entries.
+- Favourite filenames can be toggled from the editor and are saved in REAPER project state.
+- Added an optional local NAM smoke test that loads and renders user-supplied model files outside the audio thread.
 
 ## Not yet verified / remaining work
 
@@ -28,7 +30,9 @@ Last updated: 2026-12-24
 - No audio has been rendered through the supplied models from this plug-in.
 - Sample-rate change, model retirement and crossfade behaviour still require compiler, stress and real-time validation.
 - Stereo input is downmixed to mono before NAM; mono model output is duplicated to the output channels.
-- Favourites and favourite-state UX, complete MIDI mapping UX, installer packaging and final REAPER testing are not complete.
+- The optional smoke test has not yet been run against the supplied 46-file archive.
+- Favourites are filename-based; a browse/filter list for favourites is not implemented.
+- Complete MIDI mapping UX, installer packaging and final REAPER testing are not complete.
 - No release-ready VST3 binary is available.
 
 Until Windows CI and NAM load/render tests pass, this must be treated as a development build, not a usable release.
