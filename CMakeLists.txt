@@ -48,9 +48,10 @@ if(SLAMMIN_FETCH_NAMCORE)
         NAMCore
         GIT_REPOSITORY https://github.com/sdatkinson/NeuralAmpModelerCore.git
         GIT_TAG v0.6.2
-        GIT_SHALLOW FALSE
+        GIT_SHALLOW TRUE
         GIT_SUBMODULES "Dependencies/eigen;Dependencies/AudioDSPTools"
-        GIT_SUBMODULES_RECURSE TRUE
+        GIT_SUBMODULES_RECURSE FALSE
+    GIT_PROGRESS TRUE
         SOURCE_SUBDIR _external_core_sources_only
     )
     FetchContent_MakeAvailable(NAMCore)
